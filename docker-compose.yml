@@ -1,0 +1,49 @@
+# Split learning with one client, one server and their own RabbitMQ.
+#
+#     docker compose up --build
+#
+# STEPS sets the number of batches (default 50, at most 938).
+
+# This broker is only used inside this Compose project
+x-broker-url: &broker-url amqp://sl:sl@rabbitmq:5672/%2F
+
+services:
+  rabbitmq:
+    image: rabbitmq:4-management
+    environment:
+      RABBITMQ_DEFAULT_USER: sl
+      RABBITMQ_DEFAULT_PASS: sl
+    ports:
+      # management page on http://localhost:15673, not the usual 15672, so it
+      # does not collide with a broker that already runs on this machine
+      - "127.0.0.1:15673:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  server:
+    build:
+      context: .
+      target: server
+    environment:
+      RABBITMQ_URL: *broker-url
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    init: true
+
+  client:
+    build:
+      context: .
+      target: client
+    command: ["python", "-m", "split_learning.client", "--steps", "${STEPS:-50}"]
+    environment:
+      RABBITMQ_URL: *broker-url
+    volumes:
+      - ./data:/app/data   # MNIST, downloaded here if it is missing
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    init: true

@@ -2,7 +2,7 @@
 
     python -m split_learning.server [--name sl]
 
-The server trains one run of the client and then exits.
+The server trains one run of the client, scores its test images and then exits.
 """
 
 import argparse
@@ -13,7 +13,7 @@ from torch import nn
 
 from model.LeNet import LeNet_MNIST
 from split_learning.channel import rabbit_server
-from split_learning.config import CUT, LR
+from split_learning.config import CUT, LR, MOMENTUM
 
 
 def build_model(seed=1):
@@ -27,6 +27,7 @@ def run_server(model, channel):
 
     A "start" message begins a new run from the initial weights. Messages of any
     other run are ignored: they are left over from a client that was stopped.
+    A "test" batch is only scored: it does not change the weights.
     """
     initial_weights = copy.deepcopy(model.state_dict())
     criterion = nn.CrossEntropyLoss()
@@ -38,11 +39,19 @@ def run_server(model, channel):
         if msg["type"] == "start":
             run, losses = msg["run"], []
             model.load_state_dict(initial_weights)
-            optimizer = torch.optim.SGD(model.parameters(), lr=LR, momentum=0.9)
+            optimizer = torch.optim.SGD(model.parameters(), lr=LR, momentum=MOMENTUM)
         elif msg["run"] != run:
             continue
         elif msg["type"] == "stop":
             return losses
+        elif msg["type"] == "test":
+            model.eval()
+            with torch.no_grad():
+                output = model(msg["smashed"])
+            model.train()
+            channel.send({"type": "score", "run": run, "step": msg["step"],
+                          "loss": criterion(output, msg["labels"]).item(),
+                          "correct": (output.argmax(dim=1) == msg["labels"]).sum().item()})
         else:
             smashed = msg["smashed"].requires_grad_()
             optimizer.zero_grad()

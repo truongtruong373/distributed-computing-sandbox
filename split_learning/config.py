@@ -1,11 +1,18 @@
-"""Settings of the split learning client and server."""
+"""Settings of the split learning client and server.
+
+The training settings are read from config.toml in the project root, or from the
+file named by the environment variable CONFIG_FILE. The client and the server
+must use the same ones. The broker settings are below.
+"""
 
 import os
+import tomllib
+from pathlib import Path
 from urllib.parse import quote
 
 # RabbitMQ login and address
-RABBITMQ_USER = "truongtd"
-RABBITMQ_PASSWORD = "truongtd"
+RABBITMQ_USER = "admin"
+RABBITMQ_PASSWORD = "admin"
 RABBITMQ_HOST = "localhost"
 RABBITMQ_PORT = 5672
 
@@ -14,7 +21,14 @@ RABBITMQ_URL = os.getenv("RABBITMQ_URL") or (
     f"amqp://{quote(RABBITMQ_USER, safe='')}:{quote(RABBITMQ_PASSWORD, safe='')}"
     f"@{RABBITMQ_HOST}:{RABBITMQ_PORT}/%2F")
 
-# The client and the server must agree on these
+# Training settings
+CONFIG_FILE = Path(os.getenv("CONFIG_FILE")
+                   or Path(__file__).resolve().parents[1] / "config.toml")
+with open(CONFIG_FILE, "rb") as file:
+    _train = tomllib.load(file)["train"]
 
-CUT = 3     # last layer of the client; the server has the layers after it
-LR = 0.01   # learning rate of both parts
+LR = _train["lr"]
+MOMENTUM = _train["momentum"]
+BATCH_SIZE = _train["batch_size"]
+STEPS = _train["steps"]
+CUT = _train["cut"]

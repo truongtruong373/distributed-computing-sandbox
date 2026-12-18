@@ -10,8 +10,10 @@ Messages, all with the id of the run in "run":
 
     client -> server   start
                        forward    step, smashed, labels
+                       test       step, smashed, labels
                        stop
     server -> client   gradient   step, grad
+                       score      step, loss, correct
 """
 
 import io

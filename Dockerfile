@@ -14,6 +14,7 @@ RUN pip install --no-cache-dir numpy==2.3.5 pika==1.4.1
 FROM base AS server
 COPY model/ model/
 COPY split_learning/ split_learning/
+COPY config.toml ./
 CMD ["python", "-m", "split_learning.server"]
 
 
@@ -22,4 +23,5 @@ RUN pip install --no-cache-dir torchvision==0.28.0 --index-url https://download.
 COPY model/ model/
 COPY split_learning/ split_learning/
 COPY dataset/ dataset/
+COPY config.toml ./
 CMD ["python", "-m", "split_learning.client"]

@@ -1,0 +1,9 @@
+# Training settings of the split learning client and server.
+# Change them here; with Docker no rebuild is needed.
+
+[train]
+lr = 0.01         # learning rate of both parts
+momentum = 0.9    # SGD momentum of both parts
+batch_size = 64   # images per step; keep under 800, or a message can be too big
+steps = 50        # training batches, at most one epoch (938 with batch_size 64)
+cut = 3           # last layer of the client, 1 to 11; the server has the rest

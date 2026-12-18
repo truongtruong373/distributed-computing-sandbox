@@ -2,17 +2,25 @@
 #
 #     docker compose up --build
 #
-# STEPS sets the number of batches (default 50, at most 938).
+# The training settings are in config.toml; changing them needs no rebuild.
+# CONFIG_FILE=other.toml uses another file instead.
 
 # This broker is only used inside this Compose project
-x-broker-url: &broker-url amqp://sl:sl@rabbitmq:5672/%2F
+x-broker-url: &broker-url amqp://admin:admin@rabbitmq:5672/%2F
+
+# The settings file, mounted over the copy in the images
+x-config: &config
+  type: bind
+  source: ${CONFIG_FILE:-./config.toml}
+  target: /app/config.toml
+  read_only: true
 
 services:
   rabbitmq:
     image: rabbitmq:4-management
     environment:
-      RABBITMQ_DEFAULT_USER: sl
-      RABBITMQ_DEFAULT_PASS: sl
+      RABBITMQ_DEFAULT_USER: admin
+      RABBITMQ_DEFAULT_PASS: admin
     ports:
       # management page on http://localhost:15673, not the usual 15672, so it
       # does not collide with a broker that already runs on this machine
@@ -29,6 +37,8 @@ services:
       target: server
     environment:
       RABBITMQ_URL: *broker-url
+    volumes:
+      - *config
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -38,11 +48,11 @@ services:
     build:
       context: .
       target: client
-    command: ["python", "-m", "split_learning.client", "--steps", "${STEPS:-50}"]
     environment:
       RABBITMQ_URL: *broker-url
     volumes:
       - ./data:/app/data   # MNIST, downloaded here if it is missing
+      - *config
     depends_on:
       rabbitmq:
         condition: service_healthy

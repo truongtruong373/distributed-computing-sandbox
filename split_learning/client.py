@@ -4,6 +4,7 @@
 """
 
 import argparse
+import time
 import uuid
 
 import torch
@@ -47,6 +48,18 @@ def evaluate(model, channel, run, batch_size=256):
     return total_loss / len(loader.dataset), correct / len(loader.dataset)
 
 
+def stopwatch(channel):
+    """Returns a function that prints the time and data used since this call."""
+    start, sent, received = time.perf_counter(), channel.bytes_sent, channel.bytes_received
+
+    def report(phase):
+        print(f"{phase}: {time.perf_counter() - start:.1f} s, "
+              f"sent {(channel.bytes_sent - sent) / 1e6:.1f} MB, "
+              f"received {(channel.bytes_received - received) / 1e6:.1f} MB", flush=True)
+
+    return report
+
+
 def run_client(model, channel, steps, batch_size=BATCH_SIZE, seed=0):
     """Trains on <steps> batches, at most one epoch, evaluates on the test set,
     then tells the server to stop.
@@ -59,6 +72,7 @@ def run_client(model, channel, steps, batch_size=BATCH_SIZE, seed=0):
     optimizer = torch.optim.SGD(model.parameters(), lr=LR, momentum=MOMENTUM)
     run = uuid.uuid4().hex
     model.train()
+    report = stopwatch(channel)
     channel.send({"type": "start", "run": run})
 
     for step, (images, labels) in enumerate(loader):
@@ -70,7 +84,11 @@ def run_client(model, channel, steps, batch_size=BATCH_SIZE, seed=0):
         smashed.backward(reply["grad"])
         optimizer.step()
 
+    report("training")  # includes waiting for the server, if it was not up yet
+
+    report = stopwatch(channel)
     test_loss, accuracy = evaluate(model, channel, run)
+    report("testing")
     channel.send({"type": "stop", "run": run})
     return len(loader), test_loss, accuracy
 

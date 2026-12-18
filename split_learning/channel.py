@@ -44,6 +44,8 @@ class RabbitChannel:
         self.channel = self.connection.channel()
         self.send_queue = send_queue
         self.recv_queue = recv_queue
+        # size of the messages, without the overhead of AMQP and the network
+        self.bytes_sent, self.bytes_received = 0, 0
         for name in (send_queue, recv_queue):
             self.channel.queue_declare(name, durable=True)
         self.channel.confirm_delivery()
@@ -51,13 +53,16 @@ class RabbitChannel:
         self.messages = self.channel.consume(recv_queue, inactivity_timeout=timeout)
 
     def send(self, msg):
-        self.channel.basic_publish("", self.send_queue, pack(msg), mandatory=True)
+        body = pack(msg)
+        self.channel.basic_publish("", self.send_queue, body, mandatory=True)
+        self.bytes_sent += len(body)
 
     def recv(self):
         method, _, body = next(self.messages)
         if method is None:
             raise TimeoutError("no message from the other side")
         self.channel.basic_ack(method.delivery_tag)
+        self.bytes_received += len(body)
         return unpack(body)
 
     def purge(self):

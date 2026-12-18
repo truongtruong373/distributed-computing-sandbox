@@ -18,6 +18,7 @@ Federated learning is not implemented yet.
 | Sequential split learning with several clients (LeNet on MNIST) | done, single process |
 | Split learning with one client and one server over RabbitMQ, with test accuracy | done |
 | Client and server in Docker containers | one client |
+| CPU, memory and bandwidth limits, with training and testing time | done |
 | Federated learning | planned |
 
 ## Layout
@@ -29,6 +30,7 @@ examples/        split_learning_lenet_mnist.py
 split_learning/  client, server and the channel between them
 config.toml      training settings of split_learning
 Dockerfile, docker-compose.yml   containers for split_learning
+docker-compose.limits.yml        CPU, memory and bandwidth limits
 data/            downloaded datasets (not in Git)
 ```
 
@@ -83,6 +85,34 @@ In Docker the settings file is mounted into the containers, so changing it needs
 no rebuild. After changing the code, run `docker compose up --build`. If you run
 Docker with `sudo`, write the variable after it:
 `sudo CONFIG_FILE=other.toml docker compose up`.
+
+## Limiting CPU and bandwidth
+
+[docker-compose.limits.yml](docker-compose.limits.yml) gives the client and the
+server their own CPU, memory and bandwidth limits, to stand for devices and
+links of different strength:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.limits.yml up --build
+```
+
+Set the limits of each side in that file; changing them needs no rebuild:
+
+| In the file | Limits |
+|---|---|
+| `cpus` | CPU cores the container may use, for example `0.5` |
+| `OMP_NUM_THREADS` | threads of PyTorch: `cpus` rounded up |
+| `mem_limit` | memory |
+| `rate` | speed of what the container sends: uplink on the client, downlink on the server |
+| `delay` | extra latency, for example `delay 10ms` after the rate |
+
+Docker sets the CPU and memory limits, `tc netem` inside the containers the
+bandwidth, so this works on a Linux kernel with the `sch_netem` module. RabbitMQ
+is not limited.
+
+The client prints the time and the size of the messages of training and testing,
+to compare runs. With `cut = 3` and batches of 64, one training step sends about
+0.3 MB in each direction.
 
 ## Setup without Docker
 

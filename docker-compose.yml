@@ -4,6 +4,7 @@
 #
 # The training settings are in config.toml; changing them needs no rebuild.
 # CONFIG_FILE=other.toml uses another file instead.
+# docker-compose.limits.yml adds limits on CPU, memory and bandwidth.
 
 # This broker is only used inside this Compose project
 x-broker-url: &broker-url amqp://admin:admin@rabbitmq:5672/%2F

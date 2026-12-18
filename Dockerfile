@@ -9,6 +9,10 @@ ENV PYTHONUNBUFFERED=1
 RUN pip install --no-cache-dir torch==2.13.0 --index-url https://download.pytorch.org/whl/cpu
 RUN pip install --no-cache-dir numpy==2.3.5 pika==1.4.1
 
+# tc, used by docker-compose.limits.yml to limit the bandwidth
+RUN apt-get update && apt-get install -y --no-install-recommends iproute2 \
+    && rm -rf /var/lib/apt/lists/*
+
 
 # The server has no data, so it needs neither torchvision nor dataset/
 FROM base AS server

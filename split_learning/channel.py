@@ -10,15 +10,21 @@ The login and address of the broker are set in config.py.
 Messages, all but register with the id of the run in "run":
 
     head, tail -> server   register   role, client
-                           update     role, weights
-    server -> head, tail   config     role, client, train, weights
+                           update     role, round, weights, and from head
+                                      seconds, sent, received; from tail loss
+    server -> head, tail   config     role, client, round, train, weights
+                           stop
     head -> tail           forward    step, smashed, labels
                            end
     tail -> head           gradient   step, grad
 
 "client" is a random id that each client picks when it starts, "train" the
 settings of config.toml, and "weights" the state_dict of the client's part:
-the initial weights in config, the trained ones in update.
+the weights to start the round from in config, the trained ones in update.
+
+A run: both clients register; then, for every round, the server sends config,
+head and tail train until head sends end, and both send update; at last the
+server sends stop.
 """
 
 import io
@@ -113,3 +119,11 @@ def register(mailbox, role, retry=5, timeout=300):
             continue
         if msg["type"] == "config" and msg["client"] == client:
             return msg
+
+
+def wait_for_server(mailbox, run):
+    """Returns the next message of the server in this run: config or stop."""
+    msg = mailbox.recv()
+    while msg.get("run") != run or msg["type"] not in ("config", "stop"):
+        msg = mailbox.recv()
+    return msg

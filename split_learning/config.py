@@ -30,7 +30,7 @@ CONFIG_FILE = Path(os.getenv("CONFIG_FILE")
 
 def load_settings(path=CONFIG_FILE):
     """Returns the settings: model and dataset from [model], then lr, momentum,
-    batch_size, steps and cut from [train].
+    batch_size, rounds, steps and cut from [train].
 
     Raises ValueError if the model and dataset are not a valid pair.
     """
@@ -38,6 +38,6 @@ def load_settings(path=CONFIG_FILE):
         config = tomllib.load(file)
     settings = {"model": config["model"]["name"], "dataset": config["model"]["dataset"]}
     check_names(settings["model"], settings["dataset"])
-    for key in ("lr", "momentum", "batch_size", "steps", "cut"):
+    for key in ("lr", "momentum", "batch_size", "rounds", "steps", "cut"):
         settings[key] = config["train"][key]
     return settings

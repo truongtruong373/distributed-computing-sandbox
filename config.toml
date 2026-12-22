@@ -15,5 +15,7 @@ dataset = "MNIST"
 lr = 0.01         # learning rate of both parts
 momentum = 0.9    # SGD momentum of both parts
 batch_size = 64   # images per step; keep under 800, or a message can be too big
-steps = 50        # training batches, at most one epoch (938 with batch_size 64)
+rounds = 3        # rounds of training; the server tests after each, saves after the last
+steps = 50        # training batches per round; each round goes on through the
+                  # images, back to the first after the last (938 batches of 64 are one epoch)
 cut = 3           # last layer of client head, 1 to 11; client tail has the rest

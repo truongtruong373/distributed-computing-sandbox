@@ -1,9 +1,19 @@
-# Training settings of the split learning client and server.
+# Settings of split learning, read by the server, which sends them to the clients.
 # Change them here; with Docker no rebuild is needed.
+
+[model]
+# Write the names exactly as below: they are also the name of the weights file,
+# outputs/<name>_<dataset>.pt, for example outputs/LeNet_MNIST.pt.
+# Valid pairs (name, dataset):  LeNet, MNIST
+#
+# If that file exists, the server trains on from its weights, otherwise from a
+# new model; it saves the result there. Delete the file to start from scratch.
+name = "LeNet"
+dataset = "MNIST"
 
 [train]
 lr = 0.01         # learning rate of both parts
 momentum = 0.9    # SGD momentum of both parts
 batch_size = 64   # images per step; keep under 800, or a message can be too big
 steps = 50        # training batches, at most one epoch (938 with batch_size 64)
-cut = 3           # last layer of the client, 1 to 11; the server has the rest
+cut = 3           # last layer of client head, 1 to 11; client tail has the rest

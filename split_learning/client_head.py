@@ -1,4 +1,4 @@
-"""Split learning client head: has the data and the first layers of LeNet.
+"""Split learning client head: has the data and the first layers of the model.
 
     python -m split_learning.client_head [--name sl]
 
@@ -11,16 +11,8 @@ import time
 
 import torch
 
-from dataset.Mnist import get_dataloader
-from model.LeNet import LeNet_MNIST
 from split_learning.channel import RabbitMailbox, register
-
-
-def build_model(config):
-    """The first layers, with the weights sent by the server."""
-    model = LeNet_MNIST(end_layer=config["train"]["cut"])
-    model.load_state_dict(config["weights"])
-    return model
+from split_learning.models import build_model, data_module
 
 
 def ask(mailbox, msg):
@@ -52,10 +44,12 @@ def run_head(mailbox, config, seed=0):
     seed fixes the order of the training images. Returns the number of batches.
     """
     train, run = config["train"], config["run"]
-    model = build_model(config)
-    images_used = min(train["batch_size"] * train["steps"], 60_000)  # size of the MNIST training set
-    loader = get_dataloader(train=True, batch_size=train["batch_size"],
-                            indices=range(images_used), seed=seed)
+    model = build_model(train["model"], train["dataset"], end_layer=train["cut"])
+    model.load_state_dict(config["weights"])
+    data = data_module(train["model"], train["dataset"])
+    images_used = min(train["batch_size"] * train["steps"], len(data.get_dataset(train=True)))
+    loader = data.get_dataloader(train=True, batch_size=train["batch_size"],
+                                 indices=range(images_used), seed=seed)
     optimizer = torch.optim.SGD(model.parameters(), lr=train["lr"], momentum=train["momentum"])
     model.train()
     report = stopwatch(mailbox)

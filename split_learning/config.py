@@ -1,14 +1,16 @@
 """Settings of the split learning server and its clients.
 
-The broker settings below are used by all three processes. The training
-settings are read from config.toml only by the server, which sends them to the
-clients.
+The broker settings below are used by all three processes. The model, dataset
+and training settings are read from config.toml only by the server, which sends
+them to the clients.
 """
 
 import os
 import tomllib
 from pathlib import Path
 from urllib.parse import quote
+
+from split_learning.models import check_names
 
 # RabbitMQ login and address
 RABBITMQ_USER = "admin"
@@ -27,7 +29,15 @@ CONFIG_FILE = Path(os.getenv("CONFIG_FILE")
 
 
 def load_settings(path=CONFIG_FILE):
-    """Returns the [train] table: lr, momentum, batch_size, steps and cut."""
+    """Returns the settings: model and dataset from [model], then lr, momentum,
+    batch_size, steps and cut from [train].
+
+    Raises ValueError if the model and dataset are not a valid pair.
+    """
     with open(path, "rb") as file:
-        train = tomllib.load(file)["train"]
-    return {key: train[key] for key in ("lr", "momentum", "batch_size", "steps", "cut")}
+        config = tomllib.load(file)
+    settings = {"model": config["model"]["name"], "dataset": config["model"]["dataset"]}
+    check_names(settings["model"], settings["dataset"])
+    for key in ("lr", "momentum", "batch_size", "steps", "cut"):
+        settings[key] = config["train"][key]
+    return settings

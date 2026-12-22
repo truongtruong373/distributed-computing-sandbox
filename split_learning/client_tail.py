@@ -1,4 +1,4 @@
-"""Split learning client tail: has the remaining layers of LeNet, but no data.
+"""Split learning client tail: has the remaining layers of the model, but no data.
 
     python -m split_learning.client_tail [--name sl]
 
@@ -11,15 +11,8 @@ import argparse
 import torch
 from torch import nn
 
-from model.LeNet import LeNet_MNIST
 from split_learning.channel import RabbitMailbox, register
-
-
-def build_model(config):
-    """The remaining layers, with the weights sent by the server."""
-    model = LeNet_MNIST(start_layer=config["train"]["cut"])
-    model.load_state_dict(config["weights"])
-    return model
+from split_learning.models import build_model
 
 
 def run_tail(mailbox, config):
@@ -29,7 +22,8 @@ def run_tail(mailbox, config):
     Messages of any other run are ignored: they are left over from an earlier run.
     """
     train, run = config["train"], config["run"]
-    model = build_model(config)
+    model = build_model(train["model"], train["dataset"], start_layer=train["cut"])
+    model.load_state_dict(config["weights"])
     optimizer = torch.optim.SGD(model.parameters(), lr=train["lr"], momentum=train["momentum"])
     criterion = nn.CrossEntropyLoss()
     model.train()

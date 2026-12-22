@@ -1,8 +1,8 @@
-"""Settings of the split learning client and server.
+"""Settings of the split learning server and its clients.
 
-The training settings are read from config.toml in the project root, or from the
-file named by the environment variable CONFIG_FILE. The client and the server
-must use the same ones. The broker settings are below.
+The broker settings below are used by all three processes. The training
+settings are read from config.toml only by the server, which sends them to the
+clients.
 """
 
 import os
@@ -21,14 +21,13 @@ RABBITMQ_URL = os.getenv("RABBITMQ_URL") or (
     f"amqp://{quote(RABBITMQ_USER, safe='')}:{quote(RABBITMQ_PASSWORD, safe='')}"
     f"@{RABBITMQ_HOST}:{RABBITMQ_PORT}/%2F")
 
-# Training settings
+# config.toml in the project root, or the file named by the environment variable CONFIG_FILE
 CONFIG_FILE = Path(os.getenv("CONFIG_FILE")
                    or Path(__file__).resolve().parents[1] / "config.toml")
-with open(CONFIG_FILE, "rb") as file:
-    _train = tomllib.load(file)["train"]
 
-LR = _train["lr"]
-MOMENTUM = _train["momentum"]
-BATCH_SIZE = _train["batch_size"]
-STEPS = _train["steps"]
-CUT = _train["cut"]
+
+def load_settings(path=CONFIG_FILE):
+    """Returns the [train] table: lr, momentum, batch_size, steps and cut."""
+    with open(path, "rb") as file:
+        train = tomllib.load(file)["train"]
+    return {key: train[key] for key in ("lr", "momentum", "batch_size", "steps", "cut")}

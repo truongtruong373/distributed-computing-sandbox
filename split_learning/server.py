@@ -1,81 +1,80 @@
-"""Split learning server: has the remaining layers of LeNet, but no data.
+"""Split learning server: reads the settings, builds LeNet and sends each client its part.
 
-    python -m split_learning.server [--name sl]
+    python -m split_learning.server [--steps N] [--name sl]
 
-The server trains one run of the client, scores its test images and then exits.
+The server waits for the two clients, head (the first layers, with the data)
+and tail (the remaining layers), sends both the settings of config.toml and the
+initial weights of their part, then exits. The clients then train together.
 """
 
 import argparse
-import copy
+import uuid
 
 import torch
-from torch import nn
 
 from model.LeNet import LeNet_MNIST
-from split_learning.channel import rabbit_server
-from split_learning.config import CUT, LR, MOMENTUM
+from split_learning.channel import RabbitMailbox
+from split_learning.config import load_settings
 
 
-def build_model(seed=1):
-    """The remaining layers, with the same initial weights every time."""
-    torch.manual_seed(seed)
-    return LeNet_MNIST(start_layer=CUT)
+def build_parts(cut):
+    """The two parts of LeNet, with the same initial weights every time.
 
-
-def run_server(model, channel):
-    """Answers the client until it says stop. Returns the loss of every step.
-
-    A "start" message begins a new run from the initial weights. Messages of any
-    other run are ignored: they are left over from a client that was stopped.
-    A "test" batch is only scored: it does not change the weights.
+    Each part has its own seed (0 for head, 1 for tail), as in version 1.
     """
-    initial_weights = copy.deepcopy(model.state_dict())
-    criterion = nn.CrossEntropyLoss()
-    model.train()
-    run, optimizer, losses = None, None, []
+    torch.manual_seed(0)
+    head = LeNet_MNIST(end_layer=cut)
+    torch.manual_seed(1)
+    tail = LeNet_MNIST(start_layer=cut)
+    return {"head": head, "tail": tail}
 
-    while True:
-        msg = channel.recv()
-        if msg["type"] == "start":
-            run, losses = msg["run"], []
-            model.load_state_dict(initial_weights)
-            optimizer = torch.optim.SGD(model.parameters(), lr=LR, momentum=MOMENTUM)
-        elif msg["run"] != run:
+
+def wait_for_clients(mailbox):
+    """Returns the client id of the head and of the tail, once both have registered.
+
+    A client repeats register until it gets its config, so the same id comes
+    several times. A new id for a role replaces the old one: that client was
+    restarted.
+    """
+    clients = {}
+    while len(clients) < 2:
+        msg = mailbox.recv()
+        if msg["type"] != "register" or clients.get(msg["role"]) == msg["client"]:
             continue
-        elif msg["type"] == "stop":
-            return losses
-        elif msg["type"] == "test":
-            model.eval()
-            with torch.no_grad():
-                output = model(msg["smashed"])
-            model.train()
-            channel.send({"type": "score", "run": run, "step": msg["step"],
-                          "loss": criterion(output, msg["labels"]).item(),
-                          "correct": (output.argmax(dim=1) == msg["labels"]).sum().item()})
-        else:
-            smashed = msg["smashed"].requires_grad_()
-            optimizer.zero_grad()
-            loss = criterion(model(smashed), msg["labels"])
-            loss.backward()
-            optimizer.step()
-            losses.append(loss.item())
-            channel.send({"type": "gradient", "run": run, "step": msg["step"],
-                          "grad": smashed.grad})
-            if len(losses) % 10 == 0:
-                print(f"step {len(losses)}: loss {sum(losses[-10:]) / 10:.4f}", flush=True)
+        clients[msg["role"]] = msg["client"]
+        print(f"{msg['role']} registered", flush=True)
+    return clients
+
+
+def run_server(mailbox, settings):
+    """Sends both clients their config once they have registered. Returns the id of the run."""
+    run = uuid.uuid4().hex
+    mailbox.purge()  # registers of an earlier run; live clients send theirs again
+    clients = wait_for_clients(mailbox)
+    parts = build_parts(settings["cut"])
+    # tail first: head starts sending to tail as soon as it has its config
+    for role in ("tail", "head"):
+        mailbox.send(role, {"type": "config", "run": run, "role": role,
+                            "client": clients[role], "train": settings,
+                            "weights": parts[role].state_dict()})
+    return run
 
 
 def main():
     parser = argparse.ArgumentParser(description="Split learning server")
+    parser.add_argument("--steps", type=int,
+                        help="number of batches, at most one epoch (default: config.toml)")
     parser.add_argument("--name", default="sl", help="prefix of the queue names")
     args = parser.parse_args()
 
-    model = build_model()
-    channel = rabbit_server(args.name)
-    print("server waiting for a client", flush=True)
-    losses = run_server(model, channel)
-    channel.close()
-    print(f"server done: {len(losses)} steps, last loss {losses[-1]:.10f}")
+    settings = load_settings()
+    if args.steps is not None:
+        settings["steps"] = args.steps
+    mailbox = RabbitMailbox(args.name, "server")
+    print(f"server waiting for the clients, settings {settings}", flush=True)
+    run_server(mailbox, settings)
+    mailbox.close()
+    print("server done: config and weights sent", flush=True)
 
 
 if __name__ == "__main__":

@@ -229,30 +229,54 @@ write to the same files in `outputs/`.
 
 Client head has the data and the layers up to the cut; client tail has the
 other layers. Only the output of the cut layer, the labels and the gradients
-pass between them through RabbitMQ, not the images. The server has no part of
-the model to train: it reads the settings, hands out the weights and tests the
-whole model.
+pass between them, not the images. The server has no part of the model to
+train: it reads the settings, hands out the weights and tests the whole model.
+All messages go through RabbitMQ.
 
-A run:
+```mermaid
+flowchart LR
+    S["<b>server</b><br/>config.toml, test set<br/>joins and tests the model"]
+    H["<b>client head</b><br/>training data<br/>layers 1 to cut"]
+    T["<b>client tail</b><br/>no data<br/>layers after cut"]
+    S <-->|"weights, once a round"| H
+    S <-->|"weights, once a round"| T
+    H -->|"smashed, labels<br/>every step"| T
+    T -->|"gradient<br/>every step"| H
+```
 
-1. Both clients register with the server. The server loads
-   `outputs/<model>_<dataset>.pt`, or builds a new model, and cuts it at `cut`.
-2. Every round, the server sends each client the settings and the weights of
-   its part. Head and tail train together for `steps` steps:
+A run, with the names of the messages:
 
-   ```
-                   client head                              client tail
-   every step      forward through its layers
-                     --- forward: smashed, labels -------->  forward, loss, update
-                     <-- gradient: grad -------------------
-                   backward, update
-   ```
+```mermaid
+sequenceDiagram
+    participant S as server
+    participant H as client head
+    participant T as client tail
 
-   Then head tells tail the round has ended, and both send their weights to
-   the server, which joins the two parts, tests the whole model on the test set
-   and writes a line to the log.
-3. After the last round, the server tells the clients to stop and saves the
-   model.
+    Note over S: reads model, dataset and settings from config.toml<br/>loads outputs/#lt;model#gt;_#lt;dataset#gt;.pt or builds a new model<br/>cuts it at cut
+    H->>S: register
+    T->>S: register
+    loop every round
+        S->>T: config, settings and weights of tail
+        S->>H: config, settings and weights of head
+        loop every step
+            Note over H: forward through its layers
+            H->>T: forward, smashed and labels
+            Note over T: forward, loss, backward, update
+            T->>H: gradient
+            Note over H: backward, update
+        end
+        H->>T: end, the round is over
+        H->>S: update, weights, time and bytes sent
+        T->>S: update, weights and train loss
+        Note over S: joins the parts, tests on the test set<br/>writes a line to the log
+    end
+    S->>H: stop
+    S->>T: stop
+    Note over S: saves outputs/#lt;model#gt;_#lt;dataset#gt;.pt
+```
+
+The server sends config to tail first, because head starts sending to tail as
+soon as it has its own. The model is saved only after the last round.
 
 Each round, head takes the next `steps × batch_size` training images, shuffled
 with a fixed seed, and goes back to the first image after the last one. Each

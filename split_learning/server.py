@@ -103,9 +103,8 @@ def save(path, model, settings, test_loss, accuracy):
                 "saved": datetime.now().isoformat(timespec="seconds")}, path)
 
 
-def evaluate(model, data, batch_size=256):
-    """Returns the average loss and the accuracy on the test set of the data module."""
-    loader = data.get_dataloader(train=False, batch_size=batch_size)
+def evaluate(model, loader):
+    """Returns the average loss and the accuracy on the batches of the loader."""
     criterion = nn.CrossEntropyLoss()
     model.eval()
     total_loss, correct = 0.0, 0
@@ -175,7 +174,10 @@ def serve(mailbox, settings, output_dir=OUTPUT_DIR):
     run = uuid.uuid4().hex
     tag = f"run {run[:8]}"
     parts, origin = initial_parts(settings, path)
-    data = data_module(settings["model"], settings["dataset"])
+    # before the clients get their config: if the dataset is missing, it is
+    # downloaded here, so that client head does not download it at the same time
+    test_loader = data_module(settings["model"], settings["dataset"]).get_dataloader(
+        train=False, batch_size=256)
     print(f"{origin}; server waiting for the clients", flush=True)
     mailbox.purge()  # registers of an earlier run; live clients send theirs again
     clients = wait_for_clients(mailbox)
@@ -186,7 +188,7 @@ def serve(mailbox, settings, output_dir=OUTPUT_DIR):
         updates, seconds = train_round(mailbox, run, round_, clients, settings, parts)
         parts = {role: update["weights"] for role, update in updates.items()}
         model = join_parts(settings, parts)
-        test_loss, accuracy = evaluate(model, data)
+        test_loss, accuracy = evaluate(model, test_loader)
         scores.append((test_loss, accuracy))
         head = updates["head"]
         log(log_path, f"{tag} round {round_}/{settings['rounds']}: "

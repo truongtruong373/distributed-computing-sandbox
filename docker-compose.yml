@@ -1,19 +1,41 @@
-# Split learning with one client, one server and their own RabbitMQ.
+# Split learning with a server, two clients (head and tail) and their own RabbitMQ.
 #
 #     docker compose up --build
 #
-# The training settings are in config.toml; changing them needs no rebuild.
-# CONFIG_FILE=other.toml uses another file instead.
+# The settings are in config.toml; changing them needs no rebuild. Only the
+# server reads them, and sends them to the clients. CONFIG_FILE=other.toml uses
+# another file instead.
 # docker-compose.limits.yml adds limits on CPU, memory and bandwidth.
+#
+# The containers run as root, so the files they write to data/ and outputs/
+# belong to root: delete them with sudo rm, or take them back with
+# sudo chown -R $USER outputs/
 
 # This broker is only used inside this Compose project
 x-broker-url: &broker-url amqp://admin:admin@rabbitmq:5672/%2F
 
-# The settings file, mounted over the copy in the images
+# What the server and both clients have in common
+x-common: &common
+  environment:
+    RABBITMQ_URL: *broker-url
+  depends_on:
+    rabbitmq:
+      condition: service_healthy
+  init: true
+
+# The settings file, mounted over the copy in the server image
 x-config: &config
   type: bind
   source: ${CONFIG_FILE:-./config.toml}
   target: /app/config.toml
+  read_only: true
+
+# The time zone of this machine, so that the times in the log and in the .pt
+# file are the same as in a run without Docker, not UTC
+x-localtime: &localtime
+  type: bind
+  source: /etc/localtime
+  target: /etc/localtime
   read_only: true
 
 services:
@@ -32,29 +54,33 @@ services:
       timeout: 10s
       retries: 20
 
+  # reads the settings, leads the rounds, tests and saves the model
   server:
+    <<: *common
     build:
       context: .
       target: server
-    environment:
-      RABBITMQ_URL: *broker-url
     volumes:
       - *config
-    depends_on:
-      rabbitmq:
-        condition: service_healthy
-    init: true
+      - *localtime
+      - ./data:/app/data         # the dataset, downloaded here if it is missing
+      - ./outputs:/app/outputs   # <model>_<dataset>.pt and .log, kept between runs
 
-  client:
+  # the first layers and the training data
+  head:
+    <<: *common
     build:
       context: .
-      target: client
-    environment:
-      RABBITMQ_URL: *broker-url
+      target: head
     volumes:
-      - ./data:/app/data   # MNIST, downloaded here if it is missing
-      - *config
-    depends_on:
-      rabbitmq:
-        condition: service_healthy
-    init: true
+      - *localtime
+      - ./data:/app/data
+
+  # the remaining layers, no data
+  tail:
+    <<: *common
+    build:
+      context: .
+      target: tail
+    volumes:
+      - *localtime

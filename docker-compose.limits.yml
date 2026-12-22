@@ -1,5 +1,5 @@
-# Limits the CPU, memory and bandwidth of the client and the server. Use it on
-# top of docker-compose.yml:
+# Limits the CPU, memory and bandwidth of the server and of both clients. Use
+# it on top of docker-compose.yml:
 #
 #     docker compose -f docker-compose.yml -f docker-compose.limits.yml up --build
 #
@@ -8,26 +8,29 @@
 #   cpus              CPU cores the container may use, for example 0.5
 #   mem_limit         memory; the container is killed (exit code 137) above it
 #   OMP_NUM_THREADS   threads of PyTorch; cpus rounded up to a whole number
-#   rate, delay       speed and extra latency of what the container SENDS: on the
-#                     client this is the uplink, on the server the downlink
+#   rate, delay       speed and extra latency of what the container SENDS: the
+#                     batches of head, the gradients of tail, the weights of the
+#                     server
 #
 # tc (from iproute2) sets the rate and the delay, and needs NET_ADMIN to do so.
+# During training, nearly all the traffic is between head and tail; the server
+# only sends and gets the weights once a round.
 
 services:
-  # a strong server with a fast link
+  # leads the rounds and tests the model once a round
   server:
-    cpus: 4
+    cpus: 2
     mem_limit: 2g
     environment:
-      OMP_NUM_THREADS: 4
+      OMP_NUM_THREADS: 2
     cap_add: [NET_ADMIN]
     command:
       - sh
       - -c
       - tc qdisc add dev eth0 root netem rate 50mbit && exec python -m split_learning.server
 
-  # a weak device with a slow link
-  client:
+  # a weak device with a slow link, which has the data
+  head:
     cpus: 1
     mem_limit: 1g
     environment:
@@ -36,4 +39,16 @@ services:
     command:
       - sh
       - -c
-      - tc qdisc add dev eth0 root netem rate 50mbit && exec python -m split_learning.client
+      - tc qdisc add dev eth0 root netem rate 50mbit && exec python -m split_learning.client_head
+
+  # a strong machine with a fast link, which has most of the layers
+  tail:
+    cpus: 4
+    mem_limit: 2g
+    environment:
+      OMP_NUM_THREADS: 4
+    cap_add: [NET_ADMIN]
+    command:
+      - sh
+      - -c
+      - tc qdisc add dev eth0 root netem rate 50mbit && exec python -m split_learning.client_tail

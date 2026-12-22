@@ -10,13 +10,15 @@ The login and address of the broker are set in config.py.
 Messages, all but register with the id of the run in "run":
 
     head, tail -> server   register   role, client
+                           update     role, weights
     server -> head, tail   config     role, client, train, weights
     head -> tail           forward    step, smashed, labels
                            end
     tail -> head           gradient   step, grad
 
 "client" is a random id that each client picks when it starts, "train" the
-settings of config.toml, and "weights" the state_dict of the client's part.
+settings of config.toml, and "weights" the state_dict of the client's part:
+the initial weights in config, the trained ones in update.
 """
 
 import io

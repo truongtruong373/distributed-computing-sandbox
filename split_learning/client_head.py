@@ -2,8 +2,8 @@
 
     python -m split_learning.client_head [--name sl]
 
-It gets the settings and its initial weights from the server, then trains with
-client tail, which has the remaining layers.
+It gets the settings and its initial weights from the server, trains with
+client tail, which has the remaining layers, and sends its weights back.
 """
 
 import argparse
@@ -46,7 +46,8 @@ def stopwatch(mailbox):
 
 
 def run_head(mailbox, config, seed=0):
-    """Trains on <steps> batches, at most one epoch, then tells client tail it has ended.
+    """Trains on <steps> batches, at most one epoch, tells client tail it has
+    ended and sends the weights to the server.
 
     seed fixes the order of the training images. Returns the number of batches.
     """
@@ -69,6 +70,8 @@ def run_head(mailbox, config, seed=0):
 
     report("training")
     mailbox.send("tail", {"type": "end", "run": run})
+    mailbox.send("server", {"type": "update", "run": run, "role": "head",
+                            "weights": model.state_dict()})
     return len(loader)
 
 

@@ -2,8 +2,8 @@
 
     python -m split_learning.client_tail [--name sl]
 
-It gets the settings and its initial weights from the server, then answers
-client head until head says it has ended.
+It gets the settings and its initial weights from the server, answers client
+head until head says it has ended, and sends its weights back.
 """
 
 import argparse
@@ -23,7 +23,8 @@ def build_model(config):
 
 
 def run_tail(mailbox, config):
-    """Answers client head until it says end. Returns the loss of every step.
+    """Answers client head until it says end, then sends the weights to the
+    server. Returns the loss of every step.
 
     Messages of any other run are ignored: they are left over from an earlier run.
     """
@@ -39,6 +40,8 @@ def run_tail(mailbox, config):
         if msg.get("run") != run:
             continue
         if msg["type"] == "end":
+            mailbox.send("server", {"type": "update", "run": run, "role": "tail",
+                                    "weights": model.state_dict()})
             return losses
         smashed = msg["smashed"].requires_grad_()
         optimizer.zero_grad()

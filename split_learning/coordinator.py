@@ -1,18 +1,23 @@
 """Split learning coordinator: hands out the weights, joins and tests the model.
 
-    python -m split_learning.coordinator [--rounds N] [--steps N] [--name sl]
+    python -m split_learning.coordinator [--clients N] [--rounds N] [--steps N] [--name sl]
 
 The model and dataset are named in config.toml. If outputs/<model>_<dataset>.pt
 exists, training goes on from its weights, otherwise from a new model. The
 coordinator does no training: it waits for the server (the remaining layers)
-and the client (the first layers, with the data) and sends them the settings.
-Every round, it sends both the weights of their part, gets the trained ones
-back, joins them, tests the whole model and writes a line to
-outputs/<model>_<dataset>.log. After the last round it tells both to stop and
+and for all clients (the first layers, each with its share of the data) and
+sends them the settings.
+
+Every round, it sends the server and the first client the weights of their
+part. The clients take turns: when one has sent its trained weights back, the
+coordinator passes them to the next. After the last one it gets the weights of
+the server too, joins the two parts, tests the whole model and writes a line to
+outputs/<model>_<dataset>.log. After the last round it tells all to stop and
 saves the model to the .pt file.
 """
 
 import argparse
+import contextlib
 import time
 import uuid
 from datetime import datetime
@@ -27,9 +32,10 @@ from split_learning.models import build_model, data_module
 
 OUTPUT_DIR = Path(__file__).resolve().parents[1] / "outputs"
 
-# How long to wait for the trained weights of the client: its whole turn, which
-# can be long with many steps or slow links
-TRAINING_TIMEOUT = 3600
+# How long the turn of one client may take, which can be long with many steps or
+# slow links, and how often to check that the client still runs, in seconds
+TURN_TIMEOUT = 3600
+ALIVE_CHECK = 10
 
 
 def weights_file(settings, output_dir=OUTPUT_DIR):
@@ -115,37 +121,74 @@ def evaluate(model, loader):
     return total_loss / len(loader.dataset), correct / len(loader.dataset)
 
 
-def wait_for_all(mailbox):
-    """Returns the id of the server and of the client, once both have registered.
+def wait_for_all(mailbox, num_clients):
+    """Waits until the server and num_clients clients have registered.
 
-    They repeat register until they get their config, so the same id comes
-    several times. A new id for a role replaces the old one: that process was
-    restarted.
+    Returns the id of each by its address: the server first, then the clients
+    in the order in which they registered. They repeat register until they get
+    their config, so the same one comes several times. A new id of the server
+    replaces the old one: it was restarted. Clients that have ended in the
+    meantime do not count.
     """
-    ids = {}
-    while len(ids) < 2:
+    server, clients = {}, {}
+    while True:
         msg = mailbox.recv()
-        if msg["type"] != "register" or ids.get(msg["role"]) == msg["id"]:
+        if msg["type"] != "register":
             continue
-        ids[msg["role"]] = msg["id"]
-        print(f"{msg['role']} registered", flush=True)
-    return ids
+        known = server if msg["role"] == "server" else clients
+        if known.get(msg["address"]) == msg["id"]:
+            continue
+        known[msg["address"]] = msg["id"]
+        clients = {address: id_ for address, id_ in clients.items() if mailbox.alive(address)}
+        print(f"{msg['role']} registered; server: {len(server)} of 1, "
+              f"clients: {len(clients)} of {num_clients}", flush=True)
+        if server and len(clients) == num_clients:
+            return server | clients
 
 
-def train_round(mailbox, run, round_, parts):
-    """Trains one round from the weights in parts. Returns the update of the
-    client and of the server."""
-    # server first: the client starts sending to it as soon as it has its weights
-    for role, part in (("server", "tail"), ("client", "head")):
-        mailbox.send(role, {"type": "weights", "run": run, "round": round_,
-                            "weights": parts[part]})
-    client = receive(mailbox, run, ("update",), TRAINING_TIMEOUT)
-    # the client has the gradient of its last step, so the server has done them all
+def wait_for_turn(mailbox, run, address, number):
+    """Returns the update of the client whose turn it is.
+
+    Raises ConnectionError if the client ends before it has sent it.
+    """
+    deadline = time.monotonic() + TURN_TIMEOUT
+    while True:
+        try:
+            return receive(mailbox, run, ("update",), ALIVE_CHECK)
+        except TimeoutError:
+            if not mailbox.alive(address):
+                raise ConnectionError(f"client {number} has ended during its turn") from None
+            if time.monotonic() >= deadline:
+                raise
+
+
+def train_round(mailbox, run, round_, clients, parts):
+    """Trains one round from the weights in parts: every client in turn.
+
+    clients are their addresses, in the order of training. Returns the new
+    parts, the updates of the clients and the loss of every step.
+    """
+    mailbox.send("server", {"type": "weights", "run": run, "round": round_,
+                            "weights": parts["tail"]})
+    head, updates = parts["head"], []
+    for number, address in enumerate(clients, start=1):
+        mailbox.send(address, {"type": "weights", "run": run, "round": round_, "weights": head})
+        update = wait_for_turn(mailbox, run, address, number)
+        head = update["weights"]
+        updates.append(update)
+        print(f"round {round_}: client {number} of {len(clients)} has trained", flush=True)
+    # every client has the gradient of its last step, so the server has done them all
     mailbox.send("server", {"type": "collect", "run": run, "round": round_})
     server = receive(mailbox, run, ("update",))
-    assert (client["role"], server["role"]) == ("client", "server")
-    assert client["round"] == server["round"] == round_
-    return client, server
+    assert server["role"] == "server" and server["round"] == round_
+    return {"head": head, "tail": server["weights"]}, updates, server["losses"]
+
+
+def stop_all(mailbox, run, addresses, **error):
+    """Tells the server and all clients to stop, also if some have already ended."""
+    for address in addresses:
+        with contextlib.suppress(ConnectionError):
+            mailbox.send(address, {"type": "stop", "run": run, **error})
 
 
 def coordinate(mailbox, settings, output_dir=OUTPUT_DIR):
@@ -155,7 +198,7 @@ def coordinate(mailbox, settings, output_dir=OUTPUT_DIR):
     Returns the loss of every training step, and the test loss and the accuracy
     after every round.
     """
-    for key in ("rounds", "steps"):
+    for key in ("clients", "rounds", "steps"):
         if settings[key] < 1:
             raise ValueError(f"{key} must be at least 1, not {settings[key]}")
     path = weights_file(settings, output_dir)
@@ -164,37 +207,46 @@ def coordinate(mailbox, settings, output_dir=OUTPUT_DIR):
     tag = f"run {run[:8]}"
     parts, origin = initial_parts(settings, path)
     # before the others get their config: if the dataset is missing, it is
-    # downloaded here, so that the client does not download it at the same time
+    # downloaded here, so that the clients do not download it at the same time
     test_loader = data_module(settings["model"], settings["dataset"]).get_dataloader(
         train=False, batch_size=256)
-    print(f"{origin}; coordinator waiting for the server and the client", flush=True)
+    print(f"{origin}; coordinator waiting for the server and "
+          f"{settings['clients']} clients", flush=True)
     mailbox.purge()  # registers of an earlier run; live processes send theirs again
-    ids = wait_for_all(mailbox)
+    ids = wait_for_all(mailbox, settings["clients"])
+    clients = list(ids)[1:]  # without the server
     log(log_path, f"{tag} start: {origin}, settings {settings}")
 
-    for role, id_ in ids.items():
-        mailbox.send(role, {"type": "config", "run": run, "id": id_, "train": settings})
+    try:
+        for number, (address, id_) in enumerate(ids.items()):
+            config = {"type": "config", "run": run, "id": id_, "train": settings}
+            # ids starts with the server, so the first client is number 1
+            mailbox.send(address, config | {"number": number} if number else config)
 
-    all_losses, scores = [], []
-    for round_ in range(1, settings["rounds"] + 1):
-        start = time.perf_counter()
-        client, server = train_round(mailbox, run, round_, parts)
-        seconds = time.perf_counter() - start
-        parts = {"head": client["weights"], "tail": server["weights"]}
-        model = join_parts(settings, parts)
-        test_loss, accuracy = evaluate(model, test_loader)
-        losses = server["losses"]
-        all_losses += losses
-        scores.append((test_loss, accuracy))
-        log(log_path, f"{tag} round {round_}/{settings['rounds']}: "
-                      f"train loss {sum(losses) / len(losses):.4f}, "
-                      f"test loss {test_loss:.4f}, test accuracy {accuracy:.2%}, "
-                      f"training {client['seconds']:.1f} s (whole round {seconds:.1f} s), "
-                      f"client sent {client['sent'] / 1e6:.1f} MB, "
-                      f"received {client['received'] / 1e6:.1f} MB")
+        all_losses, scores = [], []
+        for round_ in range(1, settings["rounds"] + 1):
+            start = time.perf_counter()
+            parts, updates, losses = train_round(mailbox, run, round_, clients, parts)
+            seconds = time.perf_counter() - start
+            model = join_parts(settings, parts)
+            test_loss, accuracy = evaluate(model, test_loader)
+            all_losses += losses
+            scores.append((test_loss, accuracy))
+            total = {key: sum(update[key] for update in updates)
+                     for key in ("seconds", "sent", "received")}
+            log(log_path, f"{tag} round {round_}/{settings['rounds']}: "
+                          f"train loss {sum(losses) / len(losses):.4f}, "
+                          f"test loss {test_loss:.4f}, test accuracy {accuracy:.2%}, "
+                          f"training {total['seconds']:.1f} s (whole round {seconds:.1f} s), "
+                          f"clients sent {total['sent'] / 1e6:.1f} MB, "
+                          f"received {total['received'] / 1e6:.1f} MB")
+    except (Exception, KeyboardInterrupt) as error:
+        reason = f"{type(error).__name__} {error}".strip()
+        log(log_path, f"{tag} failed: {reason}")
+        stop_all(mailbox, run, ids, error=reason)
+        raise
 
-    for role in ids:
-        mailbox.send(role, {"type": "stop", "run": run})
+    stop_all(mailbox, run, ids)
     save(path, model, settings, test_loss, accuracy)
     log(log_path, f"{tag} end: saved {path.name}")
     return all_losses, scores
@@ -202,14 +254,15 @@ def coordinate(mailbox, settings, output_dir=OUTPUT_DIR):
 
 def main():
     parser = argparse.ArgumentParser(description="Split learning coordinator")
+    parser.add_argument("--clients", type=int, help="number of clients (default: config.toml)")
     parser.add_argument("--rounds", type=int, help="rounds of training (default: config.toml)")
     parser.add_argument("--steps", type=int,
-                        help="training batches per round (default: config.toml)")
+                        help="training batches of each client per round (default: config.toml)")
     parser.add_argument("--name", default="sl", help="prefix of the queue names")
     args = parser.parse_args()
 
     settings = load_settings()
-    for key in ("rounds", "steps"):
+    for key in ("clients", "rounds", "steps"):
         if getattr(args, key) is not None:
             settings[key] = getattr(args, key)
     print(f"settings {settings}", flush=True)

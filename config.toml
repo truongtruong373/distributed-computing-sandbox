@@ -1,5 +1,5 @@
 # Settings of split learning, read by the coordinator, which sends
-# them to the server and the client.
+# them to the server and the clients.
 # Change them here; with Docker no rebuild is needed.
 
 [model]
@@ -16,7 +16,10 @@ dataset = "MNIST"
 lr = 0.01         # learning rate of both parts
 momentum = 0.9    # SGD momentum of both parts
 batch_size = 64   # images per step; keep under 800, or a message can be too big
-rounds = 3        # rounds of training; the coordinator tests after each, saves after the last
-steps = 50        # training batches per round; each round goes on through the
-                  # images, back to the first after the last (938 batches of 64 are one epoch)
-cut = 3           # last layer of the client, 1 to 11; the server has the rest
+clients = 2       # number of clients; start as many. They train one after another, each on
+                  # its own share of the training images
+rounds = 3        # rounds of training, one turn of every client in each; the coordinator
+                  # tests after each, saves after the last
+steps = 50        # training batches of each client per round; each round goes on through its
+                  # share, back to the first image after the last
+cut = 3           # last layer of the clients, 1 to 11; the server has the rest

@@ -54,8 +54,8 @@ def run_server(mailbox, config):
         elif msg["type"] == "forward":
             loss, grad = tail.step(msg["smashed"], msg["labels"])
             losses.append(loss)
-            mailbox.send("client", {"type": "gradient", "run": run, "step": msg["step"],
-                                    "grad": grad})
+            mailbox.send(msg["client"], {"type": "gradient", "run": run, "step": msg["step"],
+                                         "grad": grad})
             if len(losses) % 10 == 0:
                 print(f"step {len(losses)}: loss {sum(losses[-10:]) / 10:.4f}", flush=True)
         elif msg["type"] == "collect":

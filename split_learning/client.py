@@ -1,0 +1,107 @@
+"""Split learning client: has the data and the first layers of the model.
+
+    python -m split_learning.client [--name sl]
+
+When it gets weights from the coordinator, it is its turn: it trains from them
+with the server, which has the remaining layers, and sends the new weights back
+to the coordinator. It stops when the coordinator says so.
+"""
+
+import argparse
+import time
+
+import torch
+
+from split_learning.channel import RabbitMailbox, receive, register
+from split_learning.models import build_model, data_module
+
+
+class Client:
+    """The first layers, their optimizer and the place in the training images.
+
+    All three are kept from round to round: the momentum of the optimizer goes
+    on, and each round takes the images after those of the round before.
+    """
+
+    def __init__(self, train, seed=0):
+        self.train = train
+        self.seed = seed
+        self.model = build_model(train["model"], train["dataset"], end_layer=train["cut"])
+        self.optimizer = torch.optim.SGD(self.model.parameters(), lr=train["lr"],
+                                         momentum=train["momentum"])
+        self.data = data_module(train["model"], train["dataset"])
+        self.train_size = len(self.data.get_dataset(train=True))
+        self.position = 0  # index of the first training image of the next round
+
+    def next_loader(self):
+        """The batches of the next round: the next steps * batch_size images,
+        back to the first image after the last one.
+
+        The images of a round are shuffled with the same seed every round, so
+        the first round takes the same batches as version 1.
+        """
+        count = self.train["steps"] * self.train["batch_size"]
+        indices = [(self.position + i) % self.train_size for i in range(count)]
+        self.position = (self.position + count) % self.train_size
+        return self.data.get_dataloader(train=True, batch_size=self.train["batch_size"],
+                                        indices=indices, seed=self.seed)
+
+    def train_round(self, mailbox, start_from):
+        """Trains one round from the weights in the message start_from, then sends
+        the new weights to the coordinator."""
+        run, round_ = start_from["run"], start_from["round"]
+        self.model.load_state_dict(start_from["weights"])  # in place: the optimizer keeps its state
+        self.model.train()
+        start, sent, received = time.perf_counter(), mailbox.bytes_sent, mailbox.bytes_received
+
+        for step, (images, labels) in enumerate(self.next_loader()):
+            self.optimizer.zero_grad()
+            smashed = self.model(images)
+            mailbox.send("server", {"type": "forward", "run": run, "step": step,
+                                    "smashed": smashed.detach(), "labels": labels})
+            reply = receive(mailbox, run, ("gradient",))
+            assert reply["step"] == step, (reply["step"], step)
+            smashed.backward(reply["grad"])
+            self.optimizer.step()
+
+        seconds = time.perf_counter() - start
+        sent, received = mailbox.bytes_sent - sent, mailbox.bytes_received - received
+        print(f"round {round_}: training {seconds:.1f} s, sent {sent / 1e6:.1f} MB, "
+              f"received {received / 1e6:.1f} MB", flush=True)
+        mailbox.send("coordinator", {"type": "update", "run": run, "role": "client",
+                                     "round": round_, "weights": self.model.state_dict(),
+                                     "seconds": seconds, "sent": sent, "received": received})
+
+
+def run_client(mailbox, config, seed=0):
+    """Trains a round each time the coordinator sends weights, until it says stop.
+
+    config is the message from register. seed fixes the order of the training
+    images in a round. Returns the number of rounds.
+    """
+    client = Client(config["train"], seed)
+    rounds = 0
+    msg = receive(mailbox, config["run"], ("weights", "stop"))
+    while msg["type"] == "weights":
+        client.train_round(mailbox, msg)
+        rounds += 1
+        msg = receive(mailbox, config["run"], ("weights", "stop"))
+    return rounds
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Split learning client")
+    parser.add_argument("--name", default="sl", help="prefix of the queue names")
+    args = parser.parse_args()
+
+    mailbox = RabbitMailbox(args.name, "client")
+    print("client waiting for the coordinator", flush=True)
+    config = register(mailbox, "client")
+    print(f"client got its config, settings {config['train']}", flush=True)
+    rounds = run_client(mailbox, config)
+    mailbox.close()
+    print(f"client done: {rounds} rounds", flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,30 +1,36 @@
-"""RabbitMQ mailboxes of the split learning server and its two clients.
+"""RabbitMQ mailboxes of the coordinator, the split learning server and its client.
 
-Each process has an inbox, the queue <name>.<role> with role server, head or
-tail, and can send to the inbox of the others. A mailbox has send(to, msg),
-recv(), purge() and close(). A message is a dict of tensors, numbers and
-strings, sent as bytes. recv() raises TimeoutError if nothing arrives in time.
+Each process has an inbox, the queue <name>.<role> with role coordinator,
+server or client, and can send to the inbox of the others. A mailbox has
+send(to, msg), recv(), purge() and close(). A message is a dict of tensors,
+numbers and strings, sent as bytes. recv() raises TimeoutError if nothing
+arrives in time.
 
 The login and address of the broker are set in config.py.
 
 Messages, all but register with the id of the run in "run":
 
-    head, tail -> server   register   role, client
-                           update     role, round, weights, and from head
-                                      seconds, sent, received; from tail loss
-    server -> head, tail   config     role, client, round, train, weights
-                           stop
-    head -> tail           forward    step, smashed, labels
-                           end
-    tail -> head           gradient   step, grad
+    server, client -> coordinator   register   role, id
+                                    update     role, round, weights, and from
+                                               the server losses; from the
+                                               client seconds, sent, received
+    coordinator -> server, client   config     id, train
+                                    weights    round, weights
+                                    stop
+    coordinator -> server           collect    round
+    client -> server                forward    step, smashed, labels
+    server -> client                gradient   step, grad
 
-"client" is a random id that each client picks when it starts, "train" the
-settings of config.toml, and "weights" the state_dict of the client's part:
-the weights to start the round from in config, the trained ones in update.
+"id" is a random id that the server and the client pick when they start,
+"train" the settings of config.toml, and "weights" the state_dict of the part
+of the model that the process trains.
 
-A run: both clients register; then, for every round, the server sends config,
-head and tail train until head sends end, and both send update; at last the
-server sends stop.
+A run: the server and the client register and get config. Then, for every
+round, the coordinator sends weights to the server and to the client. For the
+client this means that it is its turn: for every step it sends forward and gets
+gradient, and at the end it sends update. The coordinator then sends collect to
+the server, which answers with update. After the last round the coordinator
+sends stop.
 """
 
 import io
@@ -36,7 +42,7 @@ import torch
 
 from split_learning.config import RABBITMQ_URL
 
-ROLES = ("server", "head", "tail")
+ROLES = ("coordinator", "server", "client")
 
 
 def pack(msg):
@@ -99,31 +105,36 @@ class RabbitMailbox:
 
 
 def register(mailbox, role, retry=5, timeout=300):
-    """Registers a client with the server and returns the config it sends back.
+    """Registers the process with the coordinator and returns the config it sends back.
 
-    The client first empties its inbox: nobody sends it anything before it has
-    registered. It repeats register every <retry> seconds, because the server
-    drops what arrived before it started. Raises TimeoutError if no config
-    comes within <timeout> seconds.
+    It first empties its inbox: nobody sends it anything before it has
+    registered. It repeats register every <retry> seconds, because the
+    coordinator drops what arrived before it started. Raises TimeoutError if no
+    config comes within <timeout> seconds.
     """
-    client = uuid.uuid4().hex
+    id_ = uuid.uuid4().hex
     mailbox.purge()
     deadline = time.monotonic() + timeout
     while True:
-        mailbox.send("server", {"type": "register", "role": role, "client": client})
+        mailbox.send("coordinator", {"type": "register", "role": role, "id": id_})
         try:
             msg = mailbox.recv(timeout=retry)
         except TimeoutError:
             if time.monotonic() >= deadline:
-                raise TimeoutError("no config from the server") from None
+                raise TimeoutError("no config from the coordinator") from None
             continue
-        if msg["type"] == "config" and msg["client"] == client:
+        if msg["type"] == "config" and msg["id"] == id_:
             return msg
 
 
-def wait_for_server(mailbox, run):
-    """Returns the next message of the server in this run: config or stop."""
-    msg = mailbox.recv()
-    while msg.get("run") != run or msg["type"] not in ("config", "stop"):
-        msg = mailbox.recv()
+def receive(mailbox, run, types, timeout=None):
+    """Returns the next message of this run, which must be of one of the types.
+
+    Repeated registers and leftovers of an earlier run are ignored.
+    """
+    msg = mailbox.recv(timeout)
+    while msg["type"] == "register" or msg["run"] != run:
+        msg = mailbox.recv(timeout)
+    if msg["type"] not in types:
+        raise RuntimeError(f"got {msg['type']} instead of {' or '.join(types)}")
     return msg

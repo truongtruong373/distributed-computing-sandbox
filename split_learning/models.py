@@ -4,8 +4,8 @@ To add a pair, add it to PAIRS and to the comment in config.toml. The names
 are also part of the weights file outputs/<model>_<dataset>.pt, so keep them
 exactly as written here.
 
-The modules are imported only when used: client tail has no data, and its
-Docker image has no torchvision.
+The modules are imported only when used: the server has no data, so it needs
+no torchvision.
 """
 
 import importlib

@@ -1,8 +1,8 @@
-"""Settings of the split learning server and its clients.
+"""Settings of the coordinator, the split learning server and its client.
 
 The broker settings below are used by all three processes. The model, dataset
-and training settings are read from config.toml only by the server, which sends
-them to the clients.
+and training settings are read from config.toml only by the coordinator, which
+sends them to the others.
 """
 
 import os

@@ -1,10 +1,13 @@
-# Split learning with a server, two clients (head and tail) and their own RabbitMQ.
+# Split learning with a coordinator, a server, several clients and their own RabbitMQ.
 #
-#     docker compose up --build
+#     docker compose up --build               4 clients
+#     CLIENTS=2 docker compose up --build     2 clients
 #
-# The settings are in config.toml; changing them needs no rebuild. Only the
-# server reads them, and sends them to the clients. CONFIG_FILE=other.toml uses
-# another file instead.
+# CLIENTS sets both how many client containers start and how many the
+# coordinator waits for; it replaces "clients" in config.toml. The other
+# settings are in config.toml; changing them needs no rebuild. Only the
+# coordinator reads them, and sends them to the others. CONFIG_FILE=other.toml
+# uses another file instead.
 # docker-compose.limits.yml adds limits on CPU, memory and bandwidth.
 #
 # The containers run as root, so the files they write to data/ and outputs/
@@ -14,7 +17,7 @@
 # This broker is only used inside this Compose project
 x-broker-url: &broker-url amqp://admin:admin@rabbitmq:5672/%2F
 
-# What the server and both clients have in common
+# What the coordinator, the server and the clients have in common
 x-common: &common
   environment:
     RABBITMQ_URL: *broker-url
@@ -23,7 +26,7 @@ x-common: &common
       condition: service_healthy
   init: true
 
-# The settings file, mounted over the copy in the server image
+# The settings file, mounted over the copy in the coordinator image
 x-config: &config
   type: bind
   source: ${CONFIG_FILE:-./config.toml}
@@ -54,33 +57,35 @@ services:
       timeout: 10s
       retries: 20
 
-  # reads the settings, leads the rounds, tests and saves the model
-  server:
+  # reads the settings, shares out the data and the weights, tests and saves the model
+  coordinator:
     <<: *common
     build:
       context: .
-      target: server
+      target: coordinator
+    command: python -m split_learning.coordinator --clients ${CLIENTS:-4}
     volumes:
       - *config
       - *localtime
       - ./data:/app/data         # the dataset, downloaded here if it is missing
       - ./outputs:/app/outputs   # <model>_<dataset>.pt and .log, kept between runs
 
-  # the first layers and the training data
-  head:
+  # trains the remaining layers, no data
+  server:
     <<: *common
     build:
       context: .
-      target: head
+      target: server
+    volumes:
+      - *localtime
+
+  # the first layers; every container is one client, with its share of the data
+  client:
+    <<: *common
+    build:
+      context: .
+      target: client
+    scale: ${CLIENTS:-4}
     volumes:
       - *localtime
       - ./data:/app/data
-
-  # the remaining layers, no data
-  tail:
-    <<: *common
-    build:
-      context: .
-      target: tail
-    volumes:
-      - *localtime

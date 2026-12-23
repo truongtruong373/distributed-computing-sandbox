@@ -1,5 +1,5 @@
-# Limits the CPU, memory and bandwidth of the server and of both clients. Use
-# it on top of docker-compose.yml:
+# Limits the CPU, memory and bandwidth of the coordinator, the server and every
+# client. Use it on top of docker-compose.yml:
 #
 #     docker compose -f docker-compose.yml -f docker-compose.limits.yml up --build
 #
@@ -9,16 +9,16 @@
 #   mem_limit         memory; the container is killed (exit code 137) above it
 #   OMP_NUM_THREADS   threads of PyTorch; cpus rounded up to a whole number
 #   rate, delay       speed and extra latency of what the container SENDS: the
-#                     batches of head, the gradients of tail, the weights of the
-#                     server
+#                     batches of a client, the gradients of the server, the
+#                     weights of the coordinator
 #
 # tc (from iproute2) sets the rate and the delay, and needs NET_ADMIN to do so.
-# During training, nearly all the traffic is between head and tail; the server
-# only sends and gets the weights once a round.
+# During training, nearly all the traffic is between the clients and the server;
+# the coordinator only sends and gets the weights, once for every turn.
 
 services:
-  # leads the rounds and tests the model once a round
-  server:
+  # hands out the weights and tests the model once a round
+  coordinator:
     cpus: 2
     mem_limit: 2g
     environment:
@@ -27,22 +27,10 @@ services:
     command:
       - sh
       - -c
-      - tc qdisc add dev eth0 root netem rate 50mbit && exec python -m split_learning.server
+      - tc qdisc add dev eth0 root netem rate 50mbit && exec python -m split_learning.coordinator --clients ${CLIENTS:-4}
 
-  # a weak device with a slow link, which has the data
-  head:
-    cpus: 1
-    mem_limit: 1g
-    environment:
-      OMP_NUM_THREADS: 1
-    cap_add: [NET_ADMIN]
-    command:
-      - sh
-      - -c
-      - tc qdisc add dev eth0 root netem rate 50mbit && exec python -m split_learning.client_head
-
-  # a strong machine with a fast link, which has most of the layers
-  tail:
+  # a strong machine, which has most of the layers
+  server:
     cpus: 4
     mem_limit: 2g
     environment:
@@ -51,4 +39,16 @@ services:
     command:
       - sh
       - -c
-      - tc qdisc add dev eth0 root netem rate 50mbit && exec python -m split_learning.client_tail
+      - tc qdisc add dev eth0 root netem rate 50mbit && exec python -m split_learning.server
+
+  # weak devices, which have the data; every client gets these limits for itself
+  client:
+    cpus: 1
+    mem_limit: 1g
+    environment:
+      OMP_NUM_THREADS: 1
+    cap_add: [NET_ADMIN]
+    command:
+      - sh
+      - -c
+      - tc qdisc add dev eth0 root netem rate 50mbit && exec python -m split_learning.client

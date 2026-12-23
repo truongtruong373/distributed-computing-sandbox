@@ -27,17 +27,27 @@ RABBITMQ_URL = os.getenv("RABBITMQ_URL") or (
 CONFIG_FILE = Path(os.getenv("CONFIG_FILE")
                    or Path(__file__).resolve().parents[1] / "config.toml")
 
+# The ways to share out the training images, for partition in config.toml
+PARTITIONS = ("iid", "dirichlet")
+
 
 def load_settings(path=CONFIG_FILE):
     """Returns the settings: model and dataset from [model], then lr, momentum,
-    batch_size, clients, rounds, steps and cut from [train].
+    batch_size, clients, partition, alpha, rounds, steps and cut from [train].
 
-    Raises ValueError if the model and dataset are not a valid pair.
+    Raises ValueError if the model and dataset are not a valid pair, or if
+    partition or alpha is not valid.
     """
     with open(path, "rb") as file:
         config = tomllib.load(file)
     settings = {"model": config["model"]["name"], "dataset": config["model"]["dataset"]}
     check_names(settings["model"], settings["dataset"])
-    for key in ("lr", "momentum", "batch_size", "clients", "rounds", "steps", "cut"):
+    for key in ("lr", "momentum", "batch_size", "clients", "partition", "alpha",
+                "rounds", "steps", "cut"):
         settings[key] = config["train"][key]
+    if settings["partition"] not in PARTITIONS:
+        raise ValueError(f'unknown partition = "{settings["partition"]}"; '
+                         f"valid: {', '.join(PARTITIONS)}")
+    if settings["alpha"] <= 0:
+        raise ValueError(f"alpha must be more than 0, not {settings['alpha']}")
     return settings

@@ -3,8 +3,8 @@
     python -m split_learning.client [--name sl]
 
 Start as many as config.toml says. The coordinator numbers the clients in the
-order in which they register; the number decides which share of the training
-images a client uses.
+order in which they register and sends each the list of the training images it
+may use; the client reads the images themselves from its own copy of the dataset.
 
 The clients take turns. When a client gets weights from the coordinator, it is
 its turn: it trains from them with the server, which has the remaining layers,
@@ -17,7 +17,6 @@ import time
 
 import torch
 
-from dataset.partition import partition_iid
 from split_learning.channel import RabbitMailbox, receive, register
 from split_learning.models import build_model, data_module
 
@@ -33,19 +32,18 @@ class Client:
     All are kept from round to round: the momentum of the optimizer goes on,
     and each round takes the images after those of the round before.
 
-    number is the place of the client in the order of training, from 1.
+    number is the place of the client in the order of training, from 1, and
+    indices are the training images of its share.
     """
 
-    def __init__(self, train, number):
+    def __init__(self, train, number, indices):
         self.train = train
         self.seed = number - 1  # fixes the order of the images in a round
         self.model = build_model(train["model"], train["dataset"], end_layer=train["cut"])
         self.optimizer = torch.optim.SGD(self.model.parameters(), lr=train["lr"],
                                          momentum=train["momentum"])
         self.data = data_module(train["model"], train["dataset"])
-        # every client computes the same split and takes its own share
-        labels = self.data.get_dataset(train=True).targets
-        self.share = sorted(partition_iid(labels, train["clients"])[number - 1])
+        self.share = indices.tolist()
         self.position = 0  # place in the share of the first image of the next round
 
     def next_loader(self):
@@ -94,7 +92,7 @@ def run_client(mailbox, config):
 
     config is the message from register. Returns the number of rounds.
     """
-    client = Client(config["train"], config["number"])
+    client = Client(config["train"], config["number"], config["indices"])
     print(f"{len(client.share)} training images", flush=True)
     rounds = 0
     msg = receive(mailbox, config["run"], ("weights", "stop"), TURN_TIMEOUT)

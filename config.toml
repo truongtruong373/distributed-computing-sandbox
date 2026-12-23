@@ -13,12 +13,15 @@ name = "LeNet"
 dataset = "MNIST"
 
 [train]
-lr = 0.01         # learning rate of both parts
+lr = 0.001         # learning rate of both parts
 momentum = 0.9    # SGD momentum of both parts
-batch_size = 64   # images per step; keep under 800, or a message can be too big
-clients = 2       # number of clients; start as many. They train one after another, each on
+batch_size = 32   # images per step; keep under 800, or a message can be too big
+clients = 4       # number of clients; start as many. They train one after another, each on
                   # its own share of the training images
-rounds = 3        # rounds of training, one turn of every client in each; the coordinator
+partition = "dirichlet" # how the images are shared out: "iid", equal shares with the same mix of
+                  # classes, or "dirichlet", non-IID: shares of different size and mix
+alpha = 0.5       # only for dirichlet: the smaller, the more uneven the shares
+rounds = 10        # rounds of training, one turn of every client in each; the coordinator
                   # tests after each, saves after the last
 steps = 50        # training batches of each client per round; each round goes on through its
                   # share, back to the first image after the last

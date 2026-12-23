@@ -18,7 +18,7 @@ Messages, all but register with the id of the run in "run":
                                                the server losses; from a
                                                client seconds, sent, received
     coordinator -> server, client   config     id, train, and for a client
-                                               number
+                                               number, indices
                                     weights    round, weights
                                     stop       error, if the run has failed
     coordinator -> server           collect    round
@@ -26,9 +26,10 @@ Messages, all but register with the id of the run in "run":
     server -> client                gradient   step, grad
 
 "id" is a random id that the server and the clients pick when they start,
-"number" the place of a client in the order of training, from 1, "client" the
-address of the client, "train" the settings of config.toml, and "weights" the
-state_dict of the part of the model that the process trains.
+"number" the place of a client in the order of training, from 1, "indices" the
+training images of its share, "client" its address, "train" the settings of
+config.toml, and "weights" the state_dict of the part of the model that the
+process trains.
 
 A run: the server and all clients register and get config. Then, for every
 round, the coordinator sends weights to the server and to client 1. For a

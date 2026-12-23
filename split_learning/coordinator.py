@@ -6,7 +6,7 @@ The model and dataset are named in config.toml. If outputs/<model>_<dataset>.pt
 exists, training goes on from its weights, otherwise from a new model. The
 coordinator does no training: it waits for the server (the remaining layers)
 and for all clients (the first layers, each with its share of the data) and
-sends them the settings.
+sends them the settings, and each client the list of its training images.
 
 Every round, it sends the server and the first client the weights of their
 part. The clients take turns: when one has sent its trained weights back, the
@@ -26,6 +26,7 @@ from pathlib import Path
 import torch
 from torch import nn
 
+from dataset.partition import class_counts, partition_dirichlet, partition_iid
 from split_learning.channel import RabbitMailbox, receive
 from split_learning.config import load_settings
 from split_learning.models import build_model, data_module
@@ -121,6 +122,22 @@ def evaluate(model, loader):
     return total_loss / len(loader.dataset), correct / len(loader.dataset)
 
 
+def share_images(settings):
+    """Shares out the training images as partition and alpha say.
+
+    Returns the indices of the images of every client, and how many it has of
+    each class. Every image goes to exactly one client, and the shares are the
+    same every time.
+    """
+    labels = data_module(settings["model"], settings["dataset"]).get_dataset(train=True).targets
+    if settings["partition"] == "iid":
+        shares = partition_iid(labels, settings["clients"])
+    else:
+        shares = partition_dirichlet(labels, settings["clients"], settings["alpha"])
+    shares = [sorted(share) for share in shares]
+    return shares, class_counts(labels, shares).tolist()
+
+
 def wait_for_all(mailbox, num_clients):
     """Waits until the server and num_clients clients have registered.
 
@@ -210,18 +227,22 @@ def coordinate(mailbox, settings, output_dir=OUTPUT_DIR):
     # downloaded here, so that the clients do not download it at the same time
     test_loader = data_module(settings["model"], settings["dataset"]).get_dataloader(
         train=False, batch_size=256)
+    shares, counts = share_images(settings)
     print(f"{origin}; coordinator waiting for the server and "
           f"{settings['clients']} clients", flush=True)
     mailbox.purge()  # registers of an earlier run; live processes send theirs again
     ids = wait_for_all(mailbox, settings["clients"])
     clients = list(ids)[1:]  # without the server
     log(log_path, f"{tag} start: {origin}, settings {settings}")
+    for number, count in enumerate(counts, start=1):
+        log(log_path, f"{tag} client {number}: {sum(count)} images, per class {count}")
 
     try:
-        for number, (address, id_) in enumerate(ids.items()):
-            config = {"type": "config", "run": run, "id": id_, "train": settings}
-            # ids starts with the server, so the first client is number 1
-            mailbox.send(address, config | {"number": number} if number else config)
+        config = {"type": "config", "run": run, "train": settings}
+        mailbox.send("server", config | {"id": ids["server"]})
+        for number, (address, share) in enumerate(zip(clients, shares), start=1):
+            mailbox.send(address, config | {"id": ids[address], "number": number,
+                                            "indices": torch.tensor(share)})
 
         all_losses, scores = [], []
         for round_ in range(1, settings["rounds"] + 1):
@@ -240,6 +261,13 @@ def coordinate(mailbox, settings, output_dir=OUTPUT_DIR):
                           f"training {total['seconds']:.1f} s (whole round {seconds:.1f} s), "
                           f"clients sent {total['sent'] / 1e6:.1f} MB, "
                           f"received {total['received'] / 1e6:.1f} MB")
+            # the clients train one after another, steps batches each
+            steps = settings["steps"]
+            assert len(losses) == len(clients) * steps, len(losses)
+            for number, update in enumerate(updates, start=1):
+                loss = sum(losses[(number - 1) * steps:number * steps]) / steps
+                log(log_path, f"{tag} round {round_}/{settings['rounds']} client {number}: "
+                              f"train loss {loss:.4f}, training {update['seconds']:.1f} s")
     except (Exception, KeyboardInterrupt) as error:
         reason = f"{type(error).__name__} {error}".strip()
         log(log_path, f"{tag} failed: {reason}")
